@@ -9,6 +9,7 @@
  */
 
 #include <algorithm>
+#include <optional>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -158,7 +159,20 @@ constexpr auto TEST_FAMILIES_REGISTRY { "SOFTWARE\\Classes\\Local Settings\\Soft
 constexpr auto TEST_CACHE_REGISTRY { "SOFTWARE\\Classes\\Local Settings\\MrtCache" };
 constexpr auto TEST_CLASSES_ROOT { "S-1-5-21-1111111111-2222222222-3333333333-1001\\SOFTWARE\\Classes" };
 
-using TestAppxWrapper = TAppxWindowsWrapper<FakeRegistry, FakeExeVersionReader>;
+struct FakeRootStatus
+{
+    static inline std::optional<bool> present;
+    static inline std::vector<std::string> probes;
+
+    static std::optional<bool> exists(const std::string& path)
+    {
+        probes.push_back(path);
+        return present;
+    }
+
+};
+
+using TestAppxWrapper = TAppxWindowsWrapper<FakeRegistry, FakeExeVersionReader, FakeRootStatus>;
 
 class SysInfoWinAppxTest : public ::testing::Test
 {
@@ -167,6 +181,8 @@ class SysInfoWinAppxTest : public ::testing::Test
         {
             FakeRegistry::data.clear();
             FakeExeVersionReader::versions.clear();
+            FakeRootStatus::present = true;
+            FakeRootStatus::probes.clear();
         }
 
         std::string packagePath(const std::string& packageFullName) const
@@ -406,6 +422,84 @@ TEST_F(SysInfoWinAppxTest, MalformedPackageNameIsDiscarded)
 
     EXPECT_TRUE(wrapper.name().empty());
     EXPECT_TRUE(wrapper.version().empty());
+}
+
+TEST_F(SysInfoWinAppxTest, MissingRootInOfflineHiveIsNotAnInstalledPackage)
+{
+    constexpr auto package { "Microsoft.DesktopAppInstaller_1.25.389.0_x64__8wekyb3d8bbwe" };
+    const auto root { std::string{ APPLICATION_STORE_REGISTRY } + "\\" + package };
+    const auto path { std::string{ "C:\\Program Files\\WindowsApps\\" } + package };
+    FakeRegistry::data[root].strings["PackageRootFolder"] = path;
+    FakeRegistry::data[root + "\\App\\Capabilities"].strings["ApplicationName"] = "App Installer";
+    FakeRootStatus::present = false;
+
+    const TestAppxWrapper wrapper(nullptr, "", package, {});
+
+    EXPECT_TRUE(wrapper.name().empty());
+    EXPECT_TRUE(wrapper.location().empty());
+    EXPECT_EQ(FakeRootStatus::probes, std::vector<std::string>{path});
+}
+
+TEST_F(SysInfoWinAppxTest, UnknownRootStatusDoesNotDiscardNamedPackage)
+{
+    loadPythonStorePackage(PYTHON_PACKAGE, true);
+    FakeRootStatus::present = std::nullopt;
+
+    const TestAppxWrapper wrapper(HKEY_USERS, TEST_CLASSES_ROOT, PYTHON_PACKAGE, {});
+
+    EXPECT_EQ("Python 3.13", wrapper.name());
+    EXPECT_EQ(FakeRootStatus::probes.size(), 1u);
+}
+
+TEST_F(SysInfoWinAppxTest, PresentAppInstallerSurvivesUnresolvedNames)
+{
+    constexpr auto package { "Microsoft.DesktopAppInstaller_1.30.320.0_x64__8wekyb3d8bbwe" };
+    const auto root { packagePath(package) };
+    FakeRegistry::data[root].strings["PackageRootFolder"] = std::string{ "C:\\Program Files\\WindowsApps\\" } + package;
+    FakeRegistry::data[root].strings["DisplayName"] = "ms-resource:appDisplayName";
+    FakeRegistry::data[root + "\\App\\Capabilities"].strings["ApplicationName"] = "@{Microsoft.DesktopAppInstaller?ms-resource://appDisplayName}";
+
+    const TestAppxWrapper wrapper(HKEY_USERS, TEST_CLASSES_ROOT, package, {});
+
+    EXPECT_EQ("App Installer", wrapper.name());
+    EXPECT_EQ("1.30.320.0", wrapper.version());
+}
+
+TEST_F(SysInfoWinAppxTest, UnresolvedAppInstallerNeedsPositiveRootEvidence)
+{
+    constexpr auto package { "Microsoft.DesktopAppInstaller_1.30.320.0_x64__8wekyb3d8bbwe" };
+    const auto root { packagePath(package) };
+    FakeRegistry::data[root].strings["PackageRootFolder"] = std::string{ "C:\\Program Files\\WindowsApps\\" } + package;
+    FakeRegistry::data[root + "\\App\\Capabilities"].strings["ApplicationName"] = "@{unresolved}";
+    FakeRootStatus::present = std::nullopt;
+
+    const TestAppxWrapper wrapper(HKEY_USERS, TEST_CLASSES_ROOT, package, {});
+
+    EXPECT_TRUE(wrapper.name().empty());
+}
+
+TEST_F(SysInfoWinAppxTest, ExistingAppInstallerNameHasPriority)
+{
+    constexpr auto package { "Microsoft.DesktopAppInstaller_1.30.320.0_x64__8wekyb3d8bbwe" };
+    const auto root { packagePath(package) };
+    FakeRegistry::data[root].strings["PackageRootFolder"] = std::string{ "C:\\Program Files\\WindowsApps\\" } + package;
+    FakeRegistry::data[root + "\\App\\Capabilities"].strings["ApplicationName"] = "Installateur d'application";
+
+    const TestAppxWrapper wrapper(HKEY_USERS, TEST_CLASSES_ROOT, package, {});
+
+    EXPECT_EQ("Installateur d'application", wrapper.name());
+}
+
+TEST_F(SysInfoWinAppxTest, UnresolvedNameDoesNotImplyAppInstallerForAnotherPublisher)
+{
+    constexpr auto package { "Microsoft.DesktopAppInstaller_1.30.320.0_x64__otherpublisher" };
+    const auto root { packagePath(package) };
+    FakeRegistry::data[root].strings["PackageRootFolder"] = std::string{ "C:\\Program Files\\WindowsApps\\" } + package;
+    FakeRegistry::data[root + "\\App\\Capabilities"].strings["ApplicationName"] = "@{unresolved}";
+
+    const TestAppxWrapper wrapper(HKEY_USERS, TEST_CLASSES_ROOT, package, {});
+
+    EXPECT_TRUE(wrapper.name().empty());
 }
 
 TEST_F(SysInfoWinAppxTest, PackageFromMountedClassesHive)

@@ -404,6 +404,14 @@ TEST_F(SysInfoWinOfflineRegistryTest, FileHandleIsKeptWhenTheLibraryClosesIt)
     EXPECT_TRUE(CloseHandle(file));
 }
 
+struct UnknownRootStatus
+{
+    static std::optional<bool> exists(const std::string&)
+    {
+        return std::nullopt;
+    }
+};
+
 TEST_F(SysInfoWinOfflineRegistryTest, StorePackageReadFromAClassesHiveFile)
 {
     constexpr auto calculatorPackage { "Microsoft.WindowsCalculator_11.2401.0.0_x64__8wekyb3d8bbwe" };
@@ -415,7 +423,7 @@ TEST_F(SysInfoWinOfflineRegistryTest, StorePackageReadFromAClassesHiveFile)
     api().setString(L"AppX.calculator\\Application", L"ApplicationCompany", L"Microsoft Corporation");
 
     const TestOfflineHive hive {L"UsrClass.dat"};
-    const TAppxWindowsWrapper<TestOfflineRegistry> wrapper(hive.key(), "", calculatorPackage, {});
+    const TAppxWindowsWrapper<TestOfflineRegistry, AppxExeVersionReader, UnknownRootStatus> wrapper(hive.key(), "", calculatorPackage, {});
 
     EXPECT_EQ("Calculator", wrapper.name());
     EXPECT_EQ("11.2401.0.0", wrapper.version());
